@@ -106,6 +106,104 @@ test('duplicate email returns 409', async () => {
   }
 });
 
+test('login returns a session cookie and authenticates me', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'login@example.com', password: 'password123' },
+    });
+    const login = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'LOGIN@EXAMPLE.COM', password: 'password123' },
+    });
+
+    assert.equal(login.status, 200);
+    assert.equal(login.data.user.email, 'login@example.com');
+    assert.equal(login.data.user.passwordHash, undefined);
+    assert.match(login.setCookie[0], /^tripmind_sid=[^;]+;.*HttpOnly.*SameSite=Lax/i);
+
+    const cookie = login.setCookie[0].split(';')[0];
+    const me = await api('/api/auth/me', { cookie });
+    assert.deepEqual(me.data, { user: login.data.user });
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('me returns null without a session cookie', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    const me = await api('/api/auth/me');
+    assert.equal(me.status, 200);
+    assert.deepEqual(me.data, { user: null });
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('expired session returns null and is deleted', async () => {
+  const { store, cleanup } = tmpStore();
+  const user = store.createUser({ email: 'expired@example.com', passwordHash: 'hash' });
+  const session = store.createSession(user.id);
+  store.db.prepare('UPDATE sessions SET expires_at=? WHERE id=?')
+    .run('2000-01-01T00:00:00.000Z', session.id);
+  const { server, api } = await withAuthApp(store);
+  try {
+    const me = await api('/api/auth/me', { cookie: `tripmind_sid=${session.id}` });
+    assert.deepEqual(me.data, { user: null });
+    assert.equal(store.getSession(session.id), null);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('concurrent duplicate registration returns one 201 and one 409', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    const register = () => api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'race@example.com', password: 'password123' },
+    });
+    const responses = await Promise.all([register(), register()]);
+    assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409]);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('login trims email and replaces the existing session', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    const registered = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: ' trimmed@example.com ', password: 'password123' },
+    });
+    assert.equal(registered.status, 201);
+    const oldCookie = registered.setCookie[0].split(';')[0];
+    const oldSessionId = oldCookie.split('=')[1];
+
+    const login = await api('/api/auth/login', {
+      method: 'POST',
+      cookie: oldCookie,
+      body: { email: ' TRIMMED@EXAMPLE.COM ', password: 'password123' },
+    });
+    assert.equal(login.status, 200);
+    assert.equal(store.getSession(oldSessionId), null);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
 test('register rejects invalid email and short password', async () => {
   const { store, cleanup } = tmpStore();
   const { server, api } = await withAuthApp(store);

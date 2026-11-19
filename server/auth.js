@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 
 const authSchema = z.object({
-  email: z.string().email().max(320),
+  email: z.string().trim().email().max(320),
   password: z.string().min(8).max(200),
 });
 
@@ -48,40 +48,53 @@ export function attachAuth(app, store) {
     return next();
   });
 
-  app.post('/api/auth/register', authLimiter, async (req, res) => {
-    const parsed = authSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid email or password' });
+  app.post('/api/auth/register', authLimiter, async (req, res, next) => {
+    try {
+      const parsed = authSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: 'Invalid email or password' });
 
-    const email = parsed.data.email.toLowerCase();
-    if (store.findUserByEmail(email)) {
-      return res.status(409).json({ error: 'An account with that email already exists.' });
+      const email = parsed.data.email.toLowerCase();
+      if (store.findUserByEmail(email)) {
+        return res.status(409).json({ error: 'An account with that email already exists.' });
+      }
+
+      const passwordHash = await hashPassword(parsed.data.password);
+      const user = store.createUser({ email, passwordHash });
+      if (req.sessionId) store.deleteSession(req.sessionId);
+      const session = store.createSession(user.id);
+      res.cookie('tripmind_sid', session.id, {
+        ...sessionCookieOptions(),
+        expires: new Date(session.expiresAt),
+      });
+      return res.status(201).json({ user: { id: user.id, email: user.email } });
+    } catch (err) {
+      if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        return res.status(409).json({ error: 'An account with that email already exists.' });
+      }
+      return next(err);
     }
-
-    const passwordHash = await hashPassword(parsed.data.password);
-    const user = store.createUser({ email, passwordHash });
-    const session = store.createSession(user.id);
-    res.cookie('tripmind_sid', session.id, {
-      ...sessionCookieOptions(),
-      expires: new Date(session.expiresAt),
-    });
-    return res.status(201).json({ user: { id: user.id, email: user.email } });
   });
 
-  app.post('/api/auth/login', authLimiter, async (req, res) => {
-    const parsed = authSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: 'Invalid email or password' });
+  app.post('/api/auth/login', authLimiter, async (req, res, next) => {
+    try {
+      const parsed = authSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: 'Invalid email or password' });
 
-    const user = store.findUserByEmail(parsed.data.email.toLowerCase());
-    if (!user || !(await verifyPassword(parsed.data.password, user.passwordHash))) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+      const user = store.findUserByEmail(parsed.data.email.toLowerCase());
+      if (!user || !(await verifyPassword(parsed.data.password, user.passwordHash))) {
+        return res.status(401).json({ error: 'Invalid email or password' });
+      }
+
+      if (req.sessionId) store.deleteSession(req.sessionId);
+      const session = store.createSession(user.id);
+      res.cookie('tripmind_sid', session.id, {
+        ...sessionCookieOptions(),
+        expires: new Date(session.expiresAt),
+      });
+      return res.json({ user: { id: user.id, email: user.email } });
+    } catch (err) {
+      return next(err);
     }
-
-    const session = store.createSession(user.id);
-    res.cookie('tripmind_sid', session.id, {
-      ...sessionCookieOptions(),
-      expires: new Date(session.expiresAt),
-    });
-    return res.json({ user: { id: user.id, email: user.email } });
   });
 
   app.post('/api/auth/logout', (req, res) => {
