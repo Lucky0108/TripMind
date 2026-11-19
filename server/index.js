@@ -13,6 +13,7 @@ import { createModelClient } from './agent/modelClient.js';
 import { runAgent } from './agent/orchestrator.js';
 import { evaluatePlan } from './tools/itineraryTools.js';
 import { resolveTripBudget } from './tools/budgetTools.js';
+import { registerTripDeleteRoute } from './tripHttp.js';
 
 const recovered = store.recoverAbandonedPlans('Planning interrupted before completion. Start the plan again.');
 if (recovered) console.log(`Recovered ${recovered} abandoned planning trip(s).`);
@@ -50,6 +51,8 @@ app.get('/api/trips/:id', (req, res) => {
   if (!trip) return res.status(404).json({ error: 'Trip not found' });
   res.json({ trip, messages: store.messages(trip.id), events: store.events(trip.id) });
 });
+
+registerTripDeleteRoute(app, store);
 
 const tripSchema = z.object({
   request: z.string().min(8).max(5000),
