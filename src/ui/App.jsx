@@ -1,22 +1,24 @@
 import React,{useEffect,useMemo,useRef,useState}from'react';
 import{io}from'socket.io-client';
-import{ArrowRight,ArrowUpRight,Check,ChevronDown,Compass,LoaderCircle,MapPin,Plus,Search,Send,Sparkles,TrainFront,Wallet,Clock3,CalendarDays,Users,SlidersHorizontal,Sunrise,Sun,Sunset,ChevronLeft,Trash2}from'lucide-react';
+import{ArrowRight,ArrowUpRight,Check,Compass,LoaderCircle,MapPin,Plus,Search,Send,Sparkles,TrainFront,Wallet,Clock3,CalendarDays,Users,SlidersHorizontal,Sunrise,Sun,Sunset,ChevronLeft,Trash2}from'lucide-react';
 import MapPanel from'./MapPanel.jsx';
+import{clearGuestTrips,loadGuestTrips,removeGuestTrip,upsertGuestTrip}from'./guestStorage.js';
 
 const API='/api';
 const fmt=(n,c='USD')=>{try{return new Intl.NumberFormat('en-US',{style:'currency',currency:c||'USD',maximumFractionDigits:0}).format(n||0);}catch{return `${c||'USD'} ${Math.round(n||0)}`;}};
 const phases={queued:'Getting ready',extracting:'Reading your brief',researching:'Researching the details',planning:'Shaping your itinerary',evaluating:'Checking the plan',completed:'Your plan is ready',failed:'Planning needs attention',running:'Shaping your itinerary'};
 const normalizeEvent=(event)=>({...event,createdAt:event.createdAt||event.created_at});
-const GUEST_TOKENS_KEY='tripmind_guest_tokens';
-const guestTokens=()=>{try{return JSON.parse(localStorage.getItem(GUEST_TOKENS_KEY)||'{}');}catch{return{};}};
-const guestTokenFor=(tripId)=>guestTokens()[tripId]||null;
-const rememberGuestToken=(tripId,token)=>{if(!token)return;localStorage.setItem(GUEST_TOKENS_KEY,JSON.stringify({...guestTokens(),[tripId]:token}));};
-const forgetGuestToken=(tripId)=>{const tokens=guestTokens();delete tokens[tripId];localStorage.setItem(GUEST_TOKENS_KEY,JSON.stringify(tokens));};
+const guestEntryFor=(tripId)=>loadGuestTrips().find((item)=>item.trip?.id===tripId);
+const guestTokenFor=(tripId)=>guestEntryFor(tripId)?.guestAccessToken||null;
 const guestHeaders=(tripId)=>{const token=guestTokenFor(tripId);return token?{'x-guest-token':token}:{};};
-async function json(url,options={}){const response=await fetch(url,{...options,headers:{'content-type':'application/json',...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Something went wrong');return data;}
+async function json(url,options={}){const response=await fetch(url,{credentials:'include',...options,headers:{'content-type':'application/json',...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Something went wrong');return data;}
 
 function App(){
   const[trips,setTrips]=useState([]);
+  const[user,setUser]=useState(null);
+  const[authMode,setAuthMode]=useState(null);
+  const[authForm,setAuthForm]=useState({email:'',password:''});
+  const[authBusy,setAuthBusy]=useState(false);
   const[active,setActive]=useState(null);
   const[view,setView]=useState('home');
   const[events,setEvents]=useState([]);
@@ -31,10 +33,32 @@ function App(){
   const activeIdRef=useRef(null);
   const socket=useMemo(()=>io({path:'/socket.io',transports:['websocket','polling']}),[]);
 
-  useEffect(()=>{json(`${API}/health`).then(setHealth).catch((err)=>setError(err.message));loadTrips();return()=>socket.disconnect();},[]);
+  useEffect(()=>{
+    let cancelled=false;
+    json(`${API}/health`).then(setHealth).catch((err)=>setError(err.message));
+    json(`${API}/auth/me`)
+      .then((data)=>{
+        if(cancelled)return;
+        setUser(data.user);
+        loadTrips(data.user);
+      })
+      .catch((err)=>setError(err.message));
+    return()=>{cancelled=true;socket.disconnect();};
+  },[]);
   useEffect(()=>{activeIdRef.current=active?.id||null;},[active?.id]);
 
-  async function loadTrips(){try{const data=await json(`${API}/trips`);setTrips(data.trips);}catch(err){setError(err.message);}}
+  async function loadTrips(nextUser=user){
+    if(!nextUser){
+      setTrips(loadGuestTrips().map((item)=>item.trip).filter(Boolean));
+      return;
+    }
+    try{
+      const data=await json(`${API}/trips`);
+      setTrips(data.trips);
+    }catch(err){
+      setError(err.message);
+    }
+  }
 
   function joinTrip(tripId){
     return new Promise((resolve)=>{
@@ -48,6 +72,17 @@ function App(){
 
   async function refreshTrip(tripId,{preserveBusy=false}={}){
     const data=await json(`${API}/trips/${tripId}`,{headers:guestHeaders(tripId)});
+    if(!user){
+      const stored=guestEntryFor(tripId);
+      if(stored?.guestAccessToken){
+        upsertGuestTrip({
+          trip:data.trip,
+          guestAccessToken:stored.guestAccessToken,
+          messages:data.messages||stored.messages||[],
+          events:data.events||[],
+        });
+      }
+    }
     if(activeIdRef.current!==tripId)return data;
     setActive(data.trip);
     setEvents(data.events.map(normalizeEvent));
@@ -57,7 +92,7 @@ function App(){
         const failure=[...data.events].reverse().find((event)=>event.type==='failure');
         if(failure?.payload?.message)setError(failure.payload.message);
       }
-      loadTrips();
+      loadTrips(user);
     }else if(!preserveBusy&&data.trip.status==='planning'){
       setBusy(true);
     }
@@ -75,7 +110,7 @@ function App(){
       if(['completion','failure'].includes(next.type)){
         setBusy(false);
         if(next.type==='failure'&&next.payload?.message)setError(next.payload.message);
-        loadTrips();
+        loadTrips(user);
         refreshTrip(active.id).catch(()=>{});
       }
     };
@@ -127,7 +162,10 @@ function App(){
       if(!replan){
         if(prompt.trim().length<8)throw new Error('Tell us a little more about the trip you have in mind.');
         const data=await json(`${API}/trips`,{method:'POST',body:JSON.stringify({request:prompt.trim(),preferences:buildPreferences()})});
-        rememberGuestToken(data.trip.id,data.guestAccessToken);
+        if(data.guestAccessToken){
+          upsertGuestTrip({trip:data.trip,guestAccessToken:data.guestAccessToken,messages:[],events:[]});
+          setTrips(loadGuestTrips().map((item)=>item.trip).filter(Boolean));
+        }
         setActive(data.trip);
         setView('trip');
         setEvents([]);
@@ -160,9 +198,9 @@ function App(){
     if(!window.confirm('Delete this trip? This cannot be undone.'))return;
     setError('');
     try{
-      const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE',headers:guestHeaders(trip.id)});
+      const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE',credentials:'include',headers:guestHeaders(trip.id)});
       if(response.status===409)throw new Error('Cannot delete a trip while planning is in progress.');
-      if(!response.ok&&response.status!==204){
+      if(!response.ok&&response.status!==204&&response.status!==404){
         const data=await response.json().catch(()=>({}));
         throw new Error(data.error||'Could not delete this trip.');
       }
@@ -173,8 +211,65 @@ function App(){
         setView('home');
         setBusy(false);
       }
-      forgetGuestToken(trip.id);
-      await loadTrips();
+      removeGuestTrip(trip.id);
+      await loadTrips(user);
+    }catch(err){
+      setError(err.message);
+    }
+  }
+
+  async function authenticate(event){
+    event.preventDefault();
+    setError('');
+    setAuthBusy(true);
+    let nextUser=null;
+    try{
+      const data=await json(`${API}/auth/${authMode==='signup'?'register':'login'}`,{
+        method:'POST',
+        body:JSON.stringify(authForm),
+      });
+      nextUser=data.user;
+      setUser(nextUser);
+      socket.disconnect().connect();
+      setAuthMode(null);
+      setAuthForm({email:'',password:''});
+      setActive(null);
+      setEvents([]);
+      setView('home');
+      setBusy(false);
+      const guestTrips=loadGuestTrips();
+      if(guestTrips.length&&window.confirm('Save guest trips to my account?')){
+        const result=await json(`${API}/trips/claim`,{
+          method:'POST',
+          body:JSON.stringify({
+            trips:guestTrips.map((item)=>({
+              id:item.trip.id,
+              guestAccessToken:item.guestAccessToken,
+            })),
+          }),
+        });
+        clearGuestTrips(result.claimed);
+      }
+      await loadTrips(nextUser);
+    }catch(err){
+      setError(err.message);
+      if(nextUser)await loadTrips(nextUser);
+    }finally{
+      setAuthBusy(false);
+    }
+  }
+
+  async function logout(){
+    setError('');
+    try{
+      await json(`${API}/auth/logout`,{method:'POST',body:JSON.stringify({})});
+      setUser(null);
+      socket.disconnect().connect();
+      setActive(null);
+      setEvents([]);
+      setView('home');
+      setBusy(false);
+      await loadTrips(null);
     }catch(err){
       setError(err.message);
     }
@@ -186,6 +281,7 @@ function App(){
         <span className="brand-mark"><Compass size={19}/></span><span>tripmind</span>
       </button>
       <div className="side-label">YOUR JOURNEYS</div>
+      {!user&&<p className="guest-banner">Trips stay on this device until you save them to an account.</p>}
       <button className={`new-trip ${view==='home'?'selected':''}`} onClick={()=>{setActive(null);setView('home');setBusy(false);}}>
         <Plus size={16}/> Plan a new trip <span className="shortcut">⌘ N</span>
       </button>
@@ -214,7 +310,23 @@ function App(){
       </div>
       <div className="sidebar-bottom">
         <div className="side-note"><span className="note-spark"><Sparkles size={14}/></span><p>Thoughtful journeys begin with a little curiosity.</p></div>
-        <div className="profile-row"><div className="avatar">L</div><div><b>My travels</b><small>Personal workspace</small></div><ChevronDown size={15}/></div>
+        {user?<div className="profile-row">
+          <div className="avatar">{user.email[0].toUpperCase()}</div>
+          <div className="profile-copy"><b>{user.email}</b><small>Personal workspace</small></div>
+          <button className="auth-link" type="button" onClick={logout}>Log out</button>
+        </div>:<>
+          <div className="auth-actions">
+            <button type="button" onClick={()=>setAuthMode(authMode==='login'?null:'login')}>Log in</button>
+            <button type="button" onClick={()=>setAuthMode(authMode==='signup'?null:'signup')}>Sign up</button>
+          </div>
+          {authMode&&<form className="auth-panel" onSubmit={authenticate}>
+            <div className="auth-heading">{authMode==='signup'?'Create an account':'Welcome back'}</div>
+            <label>Email<input type="email" required autoComplete="email" value={authForm.email} onChange={(event)=>setAuthForm((current)=>({...current,email:event.target.value}))}/></label>
+            <label>Password<input type="password" required minLength="8" autoComplete={authMode==='signup'?'new-password':'current-password'} value={authForm.password} onChange={(event)=>setAuthForm((current)=>({...current,password:event.target.value}))}/></label>
+            <button className="auth-submit" disabled={authBusy}>{authBusy?'One moment…':authMode==='signup'?'Sign up':'Log in'}</button>
+            {error&&<div className="auth-error">{error}</div>}
+          </form>}
+        </>}
       </div>
     </aside>
     <main className="main-area">{view==='home'?<>
@@ -223,7 +335,7 @@ function App(){
         <div className="top-actions">
           <span className={`connection ${health?.aiConfigured?'ready':''}`}><i/>{health?.aiConfigured?'AI agent ready':'Connect AI to plan'}</span>
           <button className="round-btn" onClick={()=>document.querySelector('.brief-input')?.focus()} aria-label="Focus trip brief"><Search size={16}/></button>
-          <div className="avatar small">L</div>
+          <div className="avatar small">{user?.email?.[0]?.toUpperCase()||'G'}</div>
         </div>
       </header>
       <div className="home-content">

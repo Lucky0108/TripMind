@@ -54,6 +54,11 @@ button { color: inherit; }
   font-weight: 700;
   margin: 44px 8px 11px;
 }
+.guest-banner {
+  margin: -2px 8px 12px;
+  color: #8a8c83;
+  font: italic 13px/1.45 'Playfair Display', serif;
+}
 .new-trip {
   height: 38px;
   border: 1px solid #dedbd2;
@@ -70,7 +75,7 @@ button { color: inherit; }
 }
 .new-trip.selected { border-color: #c9d0c4; }
 .shortcut { margin-left: auto; color: #a5a49d; font-size: 13px; }
-.trip-list { margin-top: 16px; display: flex; flex-direction: column; gap: 3px; }
+.trip-list { margin-top: 16px; display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
 .trip-link-row {
   display: flex;
   align-items: center;
@@ -134,8 +139,73 @@ button { color: inherit; }
   gap: 9px;
   font-size: 13px;
 }
+.profile-copy { min-width: 0; flex: 1; }
+.profile-copy b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile-row small { display: block; color: #99988f; font-size: 12px; margin-top: 3px; }
 .profile-row > svg { margin-left: auto; color: #93938b; }
+.auth-link,
+.auth-actions button {
+  border: 0;
+  background: none;
+  color: #667665;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px;
+}
+.auth-link { flex: none; }
+.auth-actions {
+  border-top: 1px solid #e0ded6;
+  padding-top: 12px;
+  display: flex;
+  gap: 8px;
+}
+.auth-actions button:first-child { padding-left: 3px; }
+.auth-actions button + button { border-left: 1px solid #d8d5cc; padding-left: 13px; }
+.auth-panel {
+  margin-top: 9px;
+  padding: 12px;
+  border: 1px solid #dfdcd3;
+  border-radius: 5px;
+  background: #fbfaf7;
+}
+.auth-heading { font: 500 16px 'Playfair Display', serif; margin-bottom: 10px; color: #465347; }
+.auth-panel label {
+  display: block;
+  color: #85877e;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .7px;
+  margin-top: 8px;
+  text-transform: uppercase;
+}
+.auth-panel input {
+  width: 100%;
+  height: 34px;
+  margin-top: 4px;
+  border: 1px solid #e0ddd5;
+  border-radius: 3px;
+  background: #fffefa;
+  color: #4d574f;
+  outline: none;
+  padding: 0 8px;
+  text-transform: none;
+}
+.auth-panel input:focus { border-color: #a9b5a5; }
+.auth-submit {
+  width: 100%;
+  margin-top: 11px;
+  border: 0;
+  border-radius: 3px;
+  background: #596d58;
+  color: #fff;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 9px;
+}
+.auth-submit:disabled { cursor: wait; opacity: .65; }
+.auth-error { color: #9a5947; font-size: 12px; line-height: 1.4; margin-top: 8px; }
 .avatar {
   width: 28px;
   height: 28px;
@@ -529,7 +599,7 @@ button { color: inherit; }
 
 @media (max-width: 760px) {
   .sidebar {
-    position: static;
+    position: relative;
     width: auto;
     height: auto;
     padding: 12px 17px;
@@ -540,9 +610,15 @@ button { color: inherit; }
     border-bottom: 1px solid #e6e3dc;
   }
   .brand { font-size: 18px; }
-  .side-label, .trip-list, .sidebar-bottom, .new-trip .shortcut { display: none; }
+  .side-label, .guest-banner, .trip-list, .side-note, .new-trip .shortcut { display: none; }
   .new-trip { margin-left: auto; height: 32px; font-size: 0; width: 35px; justify-content: center; padding: 0; }
   .new-trip svg { width: 17px; height: 17px; }
+  .sidebar-bottom { margin: 0; }
+  .auth-actions { border: 0; padding: 0 0 0 8px; gap: 3px; }
+  .auth-actions button + button { padding-left: 8px; }
+  .auth-panel { position: absolute; z-index: 10; top: 48px; right: 12px; width: 220px; box-shadow: 0 8px 24px rgba(57,65,58,.12); }
+  .profile-row { border: 0; padding: 0 0 0 8px; }
+  .profile-copy { display: none; }
   .main-area { margin-left: 0; }
   .topbar { height: 50px; padding: 0 17px; }
   .crumb, .trip-overline { letter-spacing: .4px; }

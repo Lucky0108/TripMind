@@ -12,6 +12,12 @@ An agentic travel planner with a React/Vite interface, Express API, OpenAI funct
 
 Trip records are stored in `data/tripmind.db` by default. The app does not ship mock AI output: without an OpenAI key the planning endpoint returns an explicit setup error. If Tavily is unconfigured, search tools report that search is unavailable and do not fabricate results. Cost functions are deterministic planning estimates and label assumptions.
 
+## Authentication and guest trips
+
+Trip lists are private to each account; the former public global trip list has been removed. This is a breaking change for clients that relied on anonymous `GET /api/trips` returning every trip.
+
+Guests can still plan without an account. Their trip records and access tokens are kept in browser localStorage, while the server removes unclaimed guest trips after seven days. Logging in or signing up offers to claim the browser's guest trips, which moves ownership to that account and removes successfully claimed entries from guest storage.
+
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the system overview, schema, agent states and delivery milestones. The model chooses registered tools through OpenAI function calling; the reusable orchestration loop does not hard-code a travel-specific call sequence. Registry schemas are validated with Zod immediately before execution. Iterations, tool calls, timeouts and request sizes are bounded.
@@ -42,9 +48,14 @@ Maps are isolated in `src/ui/MapPanel.jsx`, currently using a route link to Goog
 - `GET /api/trips/:id` — trip, conversation and persisted activity
 - `POST /api/trips/:id/plan` — start a new plan or conversational replan (returns `202` and `runId`)
 - `GET /api/trips/:id/events` — persisted activity timeline
+- `POST /api/trips/claim` — claim guest trips for the logged-in account
+- `POST /api/auth/register` — create an account and session
+- `POST /api/auth/login` — start an account session
+- `POST /api/auth/logout` — end the current session
+- `GET /api/auth/me` — return the current account, if any
 
 Socket.IO clients join `trip:<id>` and receive `agent:event` events only when those events are emitted by real execution. A run that fails is persisted as failed and broadcasts the error.
 
 ## Deployment notes
 
-Set secrets in the hosting provider, persist the SQLite directory on a durable volume, set `CLIENT_ORIGIN` to the deployed app origin, and run `npm run build` before starting the API. For multiple server replicas, move from local SQLite to a shared database and use a shared Socket.IO adapter. Add authentication and per-user trip ownership before exposing the API publicly; rate limits are currently IP-based.
+Set secrets in the hosting provider, persist the SQLite directory on a durable volume, set `CLIENT_ORIGIN` to the deployed app origin, and run `npm run build` before starting the API. For multiple server replicas, move from local SQLite to a shared database and use a shared Socket.IO adapter. Rate limits are currently IP-based.
