@@ -123,7 +123,7 @@ test('revise_itinerary accepts a plan without explicit feedback array', async ()
 test('store recovers abandoned planning trips and unfinished runs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tripmind-'));
   const store = createStore(path.join(dir, 'test.db'));
-  const trip = store.createTrip({
+  const { trip } = store.createTrip({
     request: 'A quiet weekend away with good food and slow mornings together.',
     preferences: normalizePreferences({ destination: 'Porto', travellers: 2, interests: ['coffee'], currency: 'EUR' }),
   });
@@ -140,7 +140,7 @@ test('store recovers abandoned planning trips and unfinished runs', () => {
 test('deleteTrip removes the trip and cascaded rows', () => {
   const file = path.join(os.tmpdir(), `tripmind-del-${Date.now()}.db`);
   const store = createStore(file);
-  const trip = store.createTrip({ request: 'Quiet weekend by the lake for two people.', preferences: { destination: 'Como' } });
+  const { trip } = store.createTrip({ request: 'Quiet weekend by the lake for two people.', preferences: { destination: 'Como' } });
   const runId = store.startRun(trip.id);
   store.addEvent(runId, trip.id, 1, 'stage', { stage: 'queued' });
   store.saveVersion(trip.id, { title: 'Como', days: [] }, { total: 10 });

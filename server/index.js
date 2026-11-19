@@ -78,8 +78,11 @@ app.post('/api/trips', async (req, res) => {
     preferences: normalizePreferences(req.body?.preferences || {}),
   });
   if (!parsed.success) return res.status(400).json({ error: 'Invalid trip request', details: parsed.error.issues });
-  const trip = store.createTrip(parsed.data);
-  res.status(201).json({ trip });
+  const created = store.createTrip({ ...parsed.data, userId: null });
+  res.status(201).json({
+    trip: created.trip,
+    ...(created.guestAccessToken ? { guestAccessToken: created.guestAccessToken } : {}),
+  });
 });
 
 function withTimeout(promise, ms, message) {

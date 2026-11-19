@@ -10,7 +10,7 @@ import { registerTripDeleteRoute } from '../server/tripHttp.js';
 test('DELETE /api/trips/:id returns 204 and removes the trip', async () => {
   const file = path.join(os.tmpdir(), `tripmind-http-del-${Date.now()}.db`);
   const store = createStore(file);
-  const trip = store.createTrip({ request: 'Two quiet nights in Kyoto for cherry season.', preferences: {} });
+  const { trip } = store.createTrip({ request: 'Two quiet nights in Kyoto for cherry season.', preferences: {} });
   const app = express();
   registerTripDeleteRoute(app, store);
   const server = app.listen(0);
@@ -29,7 +29,7 @@ test('DELETE /api/trips/:id returns 204 and removes the trip', async () => {
 test('DELETE /api/trips/:id returns 409 while planning', async () => {
   const file = path.join(os.tmpdir(), `tripmind-http-plan-${Date.now()}.db`);
   const store = createStore(file);
-  const trip = store.createTrip({ request: 'Coastal drive along the Algarve for a week.', preferences: {} });
+  const { trip } = store.createTrip({ request: 'Coastal drive along the Algarve for a week.', preferences: {} });
   store.updateTrip(trip.id, { ...trip, status: 'planning' });
   const app = express();
   registerTripDeleteRoute(app, store);

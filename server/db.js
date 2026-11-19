@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export function normalizePreferences(input = {}) {
   const prefs = { ...input };
@@ -42,12 +42,40 @@ function mapEvent(row) {
   };
 }
 
-const parse = (row) => row && ({
-  ...row,
-  preferences: JSON.parse(row.preferences),
-  itinerary: row.itinerary ? JSON.parse(row.itinerary) : null,
-  budget: row.budget ? JSON.parse(row.budget) : null,
+const parse = (row) => {
+  if (!row) return row;
+  const {
+    user_id: userId = null,
+    guest_expires_at: guestExpiresAt = null,
+    guest_token_hash: _guestTokenHash,
+    ...trip
+  } = row;
+  return {
+    ...trip,
+    preferences: JSON.parse(row.preferences),
+    itinerary: row.itinerary ? JSON.parse(row.itinerary) : null,
+    budget: row.budget ? JSON.parse(row.budget) : null,
+    userId,
+    guestExpiresAt,
+  };
+};
+
+const parseUser = (row, { includePasswordHash = true } = {}) => row && ({
+  id: row.id,
+  email: row.email,
+  createdAt: row.created_at,
+  ...(includePasswordHash ? { passwordHash: row.password_hash } : {}),
 });
+
+const parseSession = (row) => row && ({
+  id: row.id,
+  userId: row.user_id,
+  expiresAt: row.expires_at,
+});
+
+function hashGuestToken(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 export function createStore(file = process.env.DATABASE_PATH || './data/tripmind.db') {
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -60,24 +88,128 @@ CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL 
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE, state TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS agent_events (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE, sequence INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS itinerary_versions (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE, version INTEGER NOT NULL, itinerary TEXT NOT NULL, budget TEXT, created_at TEXT NOT NULL, UNIQUE(trip_id, version));
+CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
 `);
+
+  const tripCols = database.prepare('PRAGMA table_info(trips)').all().map((column) => column.name);
+  if (!tripCols.includes('user_id')) {
+    database.exec('ALTER TABLE trips ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE SET NULL');
+  }
+  if (!tripCols.includes('guest_expires_at')) {
+    database.exec('ALTER TABLE trips ADD COLUMN guest_expires_at TEXT');
+  }
+  if (!tripCols.includes('guest_token_hash')) {
+    database.exec('ALTER TABLE trips ADD COLUMN guest_token_hash TEXT');
+  }
+  database.prepare(`
+    UPDATE trips
+    SET guest_expires_at = COALESCE(guest_expires_at, datetime('now', '+7 days'))
+    WHERE user_id IS NULL AND guest_token_hash IS NULL
+  `).run();
 
   const store = {
     db: database,
-    createTrip({ request, preferences }) {
+    hashGuestToken,
+    createUser({ email, passwordHash }) {
+      const id = randomUUID();
+      const createdAt = new Date().toISOString();
+      database.prepare('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
+        .run(id, email, passwordHash, createdAt);
+      return parseUser(
+        database.prepare('SELECT * FROM users WHERE id=?').get(id),
+        { includePasswordHash: false },
+      );
+    },
+    findUserByEmail(email) {
+      return parseUser(database.prepare('SELECT * FROM users WHERE email=?').get(email)) || null;
+    },
+    findUserById(id) {
+      return parseUser(database.prepare('SELECT * FROM users WHERE id=?').get(id)) || null;
+    },
+    createSession(userId, { days = 14 } = {}) {
+      const id = randomUUID();
+      const createdAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + days * 864e5).toISOString();
+      database.prepare('INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+        .run(id, userId, expiresAt, createdAt);
+      return store.getSession(id);
+    },
+    getSession(id) {
+      return parseSession(database.prepare('SELECT * FROM sessions WHERE id=?').get(id)) || null;
+    },
+    deleteSession(id) {
+      database.prepare('DELETE FROM sessions WHERE id=?').run(id);
+    },
+    createTrip({ request, preferences, userId = null }) {
       const id = randomUUID();
       const now = new Date().toISOString();
       const prefs = normalizePreferences(preferences || {});
       const title = prefs.destination || request.slice(0, 64);
-      database.prepare('INSERT INTO trips VALUES (?,?,?,?,?,?,?,?,?)').run(id, title, request, JSON.stringify(prefs), null, null, 'draft', now, now);
+      const guestAccessToken = userId ? undefined : randomUUID();
+      const guestExpiresAt = userId ? null : new Date(Date.now() + 7 * 864e5).toISOString();
+      const guestTokenHash = guestAccessToken ? hashGuestToken(guestAccessToken) : null;
+      database.prepare(`
+        INSERT INTO trips (
+          id, title, request, preferences, itinerary, budget, status, created_at, updated_at,
+          user_id, guest_expires_at, guest_token_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        title,
+        request,
+        JSON.stringify(prefs),
+        null,
+        null,
+        'draft',
+        now,
+        now,
+        userId,
+        guestExpiresAt,
+        guestTokenHash,
+      );
       database.prepare('INSERT INTO messages VALUES (?,?,?,?,?)').run(randomUUID(), id, 'user', request, now);
-      return store.getTrip(id);
+      return { trip: store.getTrip(id), ...(guestAccessToken ? { guestAccessToken } : {}) };
     },
     getTrip(id) {
       return parse(database.prepare('SELECT * FROM trips WHERE id=?').get(id)) || null;
     },
     listTrips() {
       return database.prepare('SELECT * FROM trips ORDER BY updated_at DESC').all().map(parse);
+    },
+    listTripsForUser(userId) {
+      return database.prepare('SELECT * FROM trips WHERE user_id=? ORDER BY updated_at DESC').all(userId).map(parse);
+    },
+    claimTrips(userId, items) {
+      const claim = database.transaction(() => {
+        const claimed = [];
+        const skipped = [];
+        for (const item of items) {
+          const row = database.prepare('SELECT user_id, guest_expires_at, guest_token_hash FROM trips WHERE id=?')
+            .get(item.id);
+          const expired = row?.guest_expires_at && Date.parse(row.guest_expires_at) <= Date.now();
+          const validToken = row?.guest_token_hash === hashGuestToken(item.guestAccessToken);
+          if (!row || row.user_id || expired || !validToken) {
+            skipped.push({ id: item.id });
+            continue;
+          }
+          database.prepare(`
+            UPDATE trips
+            SET user_id=?, guest_expires_at=NULL, guest_token_hash=NULL, updated_at=?
+            WHERE id=?
+          `).run(userId, new Date().toISOString(), item.id);
+          claimed.push(item.id);
+        }
+        return { claimed, skipped };
+      });
+      return claim();
+    },
+    purgeExpiredGuestTrips(now = new Date()) {
+      const result = database.prepare(`
+        DELETE FROM trips
+        WHERE user_id IS NULL AND guest_expires_at IS NOT NULL AND guest_expires_at <= ?
+      `).run(now.toISOString());
+      return result.changes;
     },
     deleteTrip(id) {
       const result = database.prepare('DELETE FROM trips WHERE id=?').run(id);
