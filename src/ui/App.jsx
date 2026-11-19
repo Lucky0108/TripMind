@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState}from'react';
 import{io}from'socket.io-client';
-import{ArrowRight,ArrowUpRight,Check,ChevronDown,Compass,LoaderCircle,MapPin,Plus,Search,Send,Sparkles,TrainFront,Wallet,Clock3,CalendarDays,Users,SlidersHorizontal,Sunrise,Sun,Sunset,ChevronLeft}from'lucide-react';
+import{ArrowRight,ArrowUpRight,Check,ChevronDown,Compass,LoaderCircle,MapPin,Plus,Search,Send,Sparkles,TrainFront,Wallet,Clock3,CalendarDays,Users,SlidersHorizontal,Sunrise,Sun,Sunset,ChevronLeft,Trash2}from'lucide-react';
 import MapPanel from'./MapPanel.jsx';
 
 const API='/api';
@@ -147,6 +147,30 @@ function App(){
     setBusy(trip.status==='planning');
   }
 
+  async function deleteTrip(trip){
+    if(!trip?.id||trip.status==='planning')return;
+    if(!window.confirm('Delete this trip? This cannot be undone.'))return;
+    setError('');
+    try{
+      const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE'});
+      if(response.status===409)throw new Error('Cannot delete a trip while planning is in progress.');
+      if(!response.ok&&response.status!==204){
+        const data=await response.json().catch(()=>({}));
+        throw new Error(data.error||'Could not delete this trip.');
+      }
+      if(activeIdRef.current===trip.id){
+        socket.emit('leave-trip',trip.id);
+        setActive(null);
+        setEvents([]);
+        setView('home');
+        setBusy(false);
+      }
+      await loadTrips();
+    }catch(err){
+      setError(err.message);
+    }
+  }
+
   return <div className="app-shell">
     <aside className="sidebar">
       <button className="brand" onClick={()=>{setActive(null);setView('home');setBusy(false);}}>
@@ -156,7 +180,29 @@ function App(){
       <button className={`new-trip ${view==='home'?'selected':''}`} onClick={()=>{setActive(null);setView('home');setBusy(false);}}>
         <Plus size={16}/> Plan a new trip <span className="shortcut">⌘ N</span>
       </button>
-      <div className="trip-list">{trips.map((trip)=><button key={trip.id} className={`trip-link ${active?.id===trip.id?'active':''}`} onClick={()=>openTrip(trip)}><span className={`trip-status ${trip.status}`}/><span className="trip-link-name">{trip.title||'Untitled journey'}</span><ArrowUpRight size={13}/></button>)}</div>
+      <div className="trip-list">
+        {trips.map((trip)=>(
+          <div key={trip.id} className={`trip-link-row ${active?.id===trip.id?'active':''}`}>
+            <button className={`trip-link ${active?.id===trip.id?'active':''}`} onClick={()=>openTrip(trip)}>
+              <span className={`trip-status ${trip.status}`}/>
+              <span className="trip-link-name">{trip.title||'Untitled journey'}</span>
+              <ArrowUpRight size={13}/>
+            </button>
+            <button
+              type="button"
+              className="trip-delete"
+              disabled={trip.status==='planning'}
+              aria-label={`Delete ${trip.title||'trip'}`}
+              onClick={(event)=>{
+                event.stopPropagation();
+                deleteTrip(trip);
+              }}
+            >
+              <Trash2 size={13}/>
+            </button>
+          </div>
+        ))}
+      </div>
       <div className="sidebar-bottom">
         <div className="side-note"><span className="note-spark"><Sparkles size={14}/></span><p>Thoughtful journeys begin with a little curiosity.</p></div>
         <div className="profile-row"><div className="avatar">L</div><div><b>My travels</b><small>Personal workspace</small></div><ChevronDown size={15}/></div>
@@ -217,11 +263,11 @@ function App(){
           </aside>
         </div>
       </div>
-    </>:<TripView trip={active} events={events} busy={busy} tab={tab} setTab={setTab} change={change} setChange={setChange} replan={()=>planTrip(true)} error={error} health={health} onBack={()=>{setView('home');setActive(null);setBusy(false);}}/>}</main>
+    </>:<TripView trip={active} events={events} busy={busy} tab={tab} setTab={setTab} change={change} setChange={setChange} replan={()=>planTrip(true)} error={error} health={health} onBack={()=>{setView('home');setActive(null);setBusy(false);}} onDelete={()=>deleteTrip(active)}/>}</main>
   </div>;
 }
 
-function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,health,onBack}){
+function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,health,onBack,onDelete}){
   const itinerary=trip?.itinerary;
   const latest=events.at(-1);
   const stage=latest?.payload?.stage||latest?.payload?.state?.state||trip?.status||'queued';
@@ -232,7 +278,18 @@ function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,hea
     <header className="topbar">
       <button className="back-btn" onClick={onBack}><ChevronLeft size={16}/></button>
       <div className="crumb">YOUR JOURNEYS <span>/</span> {trip?.title?.toUpperCase()}</div>
-      <div className="top-actions"><span className={`status-pill ${trip?.status}`}><i/>{busy?phases[stage]||'Planning':phases[trip?.status]||trip?.status}</span><div className="avatar small">L</div></div>
+      <div className="top-actions">
+        <span className={`status-pill ${trip?.status}`}><i/>{busy?phases[stage]||'Planning':phases[trip?.status]||trip?.status}</span>
+        <button
+          type="button"
+          className="text-btn danger"
+          disabled={trip?.status==='planning'||busy}
+          onClick={onDelete}
+        >
+          Delete trip
+        </button>
+        <div className="avatar small">L</div>
+      </div>
     </header>
     <div className="trip-content">
       <div className="trip-overline"><span>YOUR JOURNEY, IN THE MAKING</span><span className="trip-id">TRIP No. {trip?.id?.slice(0,6).toUpperCase()}</span></div>

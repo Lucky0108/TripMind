@@ -71,6 +71,37 @@ button { color: inherit; }
 .new-trip.selected { border-color: #c9d0c4; }
 .shortcut { margin-left: auto; color: #a5a49d; font-size: 13px; }
 .trip-list { margin-top: 16px; display: flex; flex-direction: column; gap: 3px; }
+.trip-link-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.trip-link-row .trip-link { flex: 1; min-width: 0; }
+.trip-delete {
+  border: 0;
+  background: transparent;
+  color: #8a8680;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.trip-delete:hover:not(:disabled) { background: #efe8e4; color: #8b3a2a; }
+.trip-delete:disabled { opacity: 0.35; cursor: not-allowed; }
+.text-btn.danger {
+  border: 0;
+  background: transparent;
+  color: #8b3a2a;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  padding: 6px 8px;
+}
+.text-btn.danger:disabled { opacity: 0.4; cursor: not-allowed; }
 .trip-link {
   border: 0;
   background: none;
