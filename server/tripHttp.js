@@ -73,7 +73,12 @@ export function registerTripSocketHandlers(io, store) {
       .map((part) => part.trim())
       .find((part) => part.startsWith('tripmind_sid='))
       ?.slice('tripmind_sid='.length);
-    const sid = encodedSid ? decodeURIComponent(encodedSid) : null;
+    let sid = null;
+    try {
+      sid = encodedSid ? decodeURIComponent(encodedSid) : null;
+    } catch {
+      sid = null;
+    }
     const session = sid ? store.getSession(sid) : null;
     if (session && Date.parse(session.expiresAt) > Date.now()) {
       socket.data.user = store.findUserById(session.userId);
@@ -85,7 +90,9 @@ export function registerTripSocketHandlers(io, store) {
 
   io.on('connection', (socket) => {
     socket.on('join-trip', (payload, ack) => {
-      const tripId = typeof payload === 'string' ? payload : payload?.tripId;
+      const tripId = typeof payload === 'string'
+        ? payload
+        : (typeof payload?.tripId === 'string' ? payload.tripId : null);
       const guestToken = typeof payload === 'object' && payload ? payload.guestAccessToken : null;
       const trip = tripId ? store.getTrip(tripId) : null;
       const decision = authorizeTrip(store, trip, {
@@ -101,7 +108,9 @@ export function registerTripSocketHandlers(io, store) {
     });
 
     socket.on('leave-trip', (payload, ack) => {
-      const tripId = typeof payload === 'string' ? payload : payload?.tripId;
+      const tripId = typeof payload === 'string'
+        ? payload
+        : (typeof payload?.tripId === 'string' ? payload.tripId : null);
       if (tripId) socket.leave(`trip:${tripId}`);
       if (typeof ack === 'function') ack({ ok: true, tripId });
     });

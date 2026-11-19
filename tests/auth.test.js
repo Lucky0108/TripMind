@@ -10,6 +10,7 @@ import cookieParser from 'cookie-parser';
 import { Server as SocketServer } from 'socket.io';
 import { io as socketClient } from 'socket.io-client';
 import { attachAuth, hashPassword, verifyPassword } from '../server/auth.js';
+import { authorizeTrip } from '../server/access.js';
 import { createStore } from '../server/db.js';
 import { registerTripAccessRoutes, registerTripSocketHandlers } from '../server/tripHttp.js';
 
@@ -516,6 +517,19 @@ test('hashGuestToken is stable sha256 hex', () => {
   }
 });
 
+test('authorizeTrip rejects a non-string guest token without hashing it', () => {
+  const { store, cleanup } = tmpStore();
+  try {
+    const guest = store.createTrip({
+      request: 'A guest trip protected against malformed token input.',
+      preferences: {},
+    });
+    assert.equal(authorizeTrip(store, guest.trip, { guestToken: 42 }), '403');
+  } finally {
+    cleanup();
+  }
+});
+
 test('user A cannot get or delete user B trip', async () => {
   const { store, cleanup } = tmpStore();
   const { server, api } = await withFullApp(store);
@@ -599,13 +613,78 @@ test('anonymous trip list is empty and claim requires login', async () => {
   const { server, api } = await withFullApp(store);
   try {
     store.createTrip({ request: 'A guest trip hidden from the server-side list.', preferences: {} });
+    const expired = store.createTrip({
+      request: 'An expired guest trip purged when the trip list is requested.',
+      preferences: {},
+    });
+    store.db.prepare('UPDATE trips SET guest_expires_at=? WHERE id=?')
+      .run('2000-01-01T00:00:00.000Z', expired.trip.id);
     assert.deepEqual((await api('/api/trips')).data, { trips: [] });
+    assert.equal(store.getTrip(expired.trip.id), null);
     assert.equal((await api('/api/trips/claim', {
       method: 'POST',
       body: { trips: [] },
     })).status, 401);
   } finally {
     server.close();
+    cleanup();
+  }
+});
+
+test('expired guest access is forbidden', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withFullApp(store);
+  try {
+    const guest = store.createTrip({
+      request: 'An expired guest trip cannot be accessed with its former token.',
+      preferences: {},
+    });
+    store.db.prepare('UPDATE trips SET guest_expires_at=? WHERE id=?')
+      .run('2000-01-01T00:00:00.000Z', guest.trip.id);
+
+    assert.equal((await api(`/api/trips/${guest.trip.id}`, {
+      guestToken: guest.guestAccessToken,
+    })).status, 403);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('socket handlers reject malformed identifiers and tokens without throwing', async () => {
+  const { store, cleanup } = tmpStore();
+  let middleware;
+  let connect;
+  const handlers = new Map();
+  const io = {
+    use(handler) { middleware = handler; },
+    on(event, handler) {
+      if (event === 'connection') connect = handler;
+    },
+  };
+  registerTripSocketHandlers(io, store);
+  const socket = {
+    request: { headers: { cookie: 'tripmind_sid=%' } },
+    data: {},
+    on(event, handler) { handlers.set(event, handler); },
+    join() {},
+    leave() {},
+  };
+  const guest = store.createTrip({
+    request: 'A guest socket trip protected against malformed payloads.',
+    preferences: {},
+  });
+  const emit = (event, payload) => new Promise((resolve) => handlers.get(event)(payload, resolve));
+  try {
+    assert.doesNotThrow(() => middleware(socket, () => {}));
+    connect(socket);
+    assert.deepEqual(await emit('join-trip', { tripId: {} }), { ok: false, error: '404' });
+    assert.deepEqual(await emit('join-trip', {
+      tripId: guest.trip.id,
+      guestAccessToken: 42,
+    }), { ok: false, error: '403' });
+    assert.deepEqual(await emit('leave-trip', { tripId: {} }), { ok: true, tripId: null });
+  } finally {
     cleanup();
   }
 });
