@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { createStore } from '../server/db.js';
 
 function tmpStore() {
@@ -18,7 +19,7 @@ function tmpStore() {
   };
 }
 
-test('createUser and user lookups return public user fields', () => {
+test('createUser and findUserById return public fields while email lookup includes password hash', () => {
   const { store, cleanup } = tmpStore();
   try {
     const user = store.createUser({ email: 'a@example.com', passwordHash: 'secret-hash' });
@@ -27,7 +28,7 @@ test('createUser and user lookups return public user fields', () => {
     assert.ok(user.createdAt);
     assert.equal(user.passwordHash, undefined);
     assert.deepEqual(store.findUserByEmail('a@example.com'), { ...user, passwordHash: 'secret-hash' });
-    assert.deepEqual(store.findUserById(user.id), { ...user, passwordHash: 'secret-hash' });
+    assert.deepEqual(store.findUserById(user.id), user);
     assert.equal(store.findUserByEmail('missing@example.com'), null);
     assert.equal(store.findUserById('missing'), null);
   } finally {
@@ -121,6 +122,118 @@ test('claimTrips claims only valid unexpired guest trips', () => {
     assert.equal(store.db.prepare('SELECT guest_token_hash FROM trips WHERE id=?').get(valid.trip.id).guest_token_hash, null);
   } finally {
     cleanup();
+  }
+});
+
+test('claimTrips skips malformed tokens and already-owned trips without aborting the batch', () => {
+  const { store, cleanup } = tmpStore();
+  try {
+    const claimant = store.createUser({ email: 'claimant@example.com', passwordHash: 'h' });
+    const owner = store.createUser({ email: 'existing-owner@example.com', passwordHash: 'h' });
+    const missingToken = store.createTrip({ request: 'A guest trip submitted without its access token.', preferences: {} });
+    const nonStringToken = store.createTrip({ request: 'A guest trip submitted with a numeric access token.', preferences: {} });
+    const valid = store.createTrip({ request: 'A valid guest trip after malformed batch entries.', preferences: {} });
+    const owned = store.createTrip({
+      request: 'An already-owned trip cannot be claimed by another account.',
+      preferences: {},
+      userId: owner.id,
+    });
+
+    const result = store.claimTrips(claimant.id, [
+      { id: missingToken.trip.id },
+      { id: nonStringToken.trip.id, guestAccessToken: 42 },
+      { id: owned.trip.id, guestAccessToken: 'irrelevant' },
+      { id: valid.trip.id, guestAccessToken: valid.guestAccessToken },
+    ]);
+
+    assert.deepEqual(result, {
+      claimed: [valid.trip.id],
+      skipped: [
+        { id: missingToken.trip.id },
+        { id: nonStringToken.trip.id },
+        { id: owned.trip.id },
+      ],
+    });
+    assert.equal(store.getTrip(valid.trip.id).userId, claimant.id);
+    assert.equal(store.getTrip(owned.trip.id).userId, owner.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test('legacy nine-column trips migration backfills stable ISO guest expiry only for unowned trips', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tripmind-legacy-auth-'));
+  const file = path.join(dir, 'legacy.db');
+  const legacyDb = new Database(file);
+  legacyDb.exec(`
+    CREATE TABLE trips (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      request TEXT NOT NULL,
+      preferences TEXT NOT NULL,
+      itinerary TEXT,
+      budget TEXT,
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  legacyDb.prepare('INSERT INTO trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    'legacy-unowned',
+    'Legacy trip',
+    'A legacy guest trip needing an ownership migration.',
+    '{}',
+    null,
+    null,
+    'draft',
+    '2026-11-01T00:00:00.000Z',
+    '2026-11-01T00:00:00.000Z',
+  );
+  legacyDb.prepare('INSERT INTO trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    'legacy-owned-later',
+    'Second legacy trip',
+    'A legacy trip that will become owned before reopening.',
+    '{}',
+    null,
+    null,
+    'draft',
+    '2026-11-01T00:00:00.000Z',
+    '2026-11-01T00:00:00.000Z',
+  );
+  legacyDb.close();
+
+  let store;
+  try {
+    const earliestExpiry = Date.now() + 7 * 864e5;
+    store = createStore(file);
+    const columns = store.db.prepare('PRAGMA table_info(trips)').all().map((column) => column.name);
+    assert.ok(columns.includes('user_id'));
+    assert.ok(columns.includes('guest_expires_at'));
+    assert.ok(columns.includes('guest_token_hash'));
+
+    const originalExpiry = store.db.prepare('SELECT guest_expires_at FROM trips WHERE id=?')
+      .get('legacy-unowned').guest_expires_at;
+    assert.match(originalExpiry, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.ok(Date.parse(originalExpiry) >= earliestExpiry);
+    assert.ok(Date.parse(originalExpiry) <= Date.now() + 7 * 864e5);
+
+    const owner = store.createUser({ email: 'legacy-owner@example.com', passwordHash: 'h' });
+    store.db.prepare('UPDATE trips SET user_id=?, guest_expires_at=NULL WHERE id=?')
+      .run(owner.id, 'legacy-owned-later');
+    store.db.close();
+
+    store = createStore(file);
+    assert.equal(
+      store.db.prepare('SELECT guest_expires_at FROM trips WHERE id=?').get('legacy-unowned').guest_expires_at,
+      originalExpiry,
+    );
+    assert.equal(
+      store.db.prepare('SELECT guest_expires_at FROM trips WHERE id=?').get('legacy-owned-later').guest_expires_at,
+      null,
+    );
+  } finally {
+    store?.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

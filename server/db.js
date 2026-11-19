@@ -102,11 +102,12 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL 
   if (!tripCols.includes('guest_token_hash')) {
     database.exec('ALTER TABLE trips ADD COLUMN guest_token_hash TEXT');
   }
+  const legacyGuestExpiry = new Date(Date.now() + 7 * 864e5).toISOString();
   database.prepare(`
     UPDATE trips
-    SET guest_expires_at = COALESCE(guest_expires_at, datetime('now', '+7 days'))
-    WHERE user_id IS NULL AND guest_token_hash IS NULL
-  `).run();
+    SET guest_expires_at = ?
+    WHERE user_id IS NULL AND guest_expires_at IS NULL
+  `).run(legacyGuestExpiry);
 
   const store = {
     db: database,
@@ -125,7 +126,10 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL 
       return parseUser(database.prepare('SELECT * FROM users WHERE email=?').get(email)) || null;
     },
     findUserById(id) {
-      return parseUser(database.prepare('SELECT * FROM users WHERE id=?').get(id)) || null;
+      return parseUser(
+        database.prepare('SELECT * FROM users WHERE id=?').get(id),
+        { includePasswordHash: false },
+      ) || null;
     },
     createSession(userId, { days = 14 } = {}) {
       const id = randomUUID();
@@ -188,7 +192,13 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL 
           const row = database.prepare('SELECT user_id, guest_expires_at, guest_token_hash FROM trips WHERE id=?')
             .get(item.id);
           const expired = row?.guest_expires_at && Date.parse(row.guest_expires_at) <= Date.now();
-          const validToken = row?.guest_token_hash === hashGuestToken(item.guestAccessToken);
+          const canValidateToken = (
+            typeof item?.guestAccessToken === 'string'
+            && item.guestAccessToken.length > 0
+            && row?.guest_token_hash
+          );
+          const validToken = canValidateToken
+            && row.guest_token_hash === hashGuestToken(item.guestAccessToken);
           if (!row || row.user_id || expired || !validToken) {
             skipped.push({ id: item.id });
             continue;
