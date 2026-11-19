@@ -74,10 +74,14 @@ CREATE TABLE IF NOT EXISTS itinerary_versions (id TEXT PRIMARY KEY, trip_id TEXT
       return store.getTrip(id);
     },
     getTrip(id) {
-      return parse(database.prepare('SELECT * FROM trips WHERE id=?').get(id));
+      return parse(database.prepare('SELECT * FROM trips WHERE id=?').get(id)) || null;
     },
     listTrips() {
       return database.prepare('SELECT * FROM trips ORDER BY updated_at DESC').all().map(parse);
+    },
+    deleteTrip(id) {
+      const result = database.prepare('DELETE FROM trips WHERE id=?').run(id);
+      return result.changes > 0;
     },
     updateTrip(id, fields) {
       const current = store.getTrip(id);

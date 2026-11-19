@@ -136,3 +136,28 @@ test('store recovers abandoned planning trips and unfinished runs', () => {
   assert.equal(run.state, 'failed');
   assert.match(run.error, /interrupted/i);
 });
+
+test('deleteTrip removes the trip and cascaded rows', () => {
+  const file = path.join(os.tmpdir(), `tripmind-del-${Date.now()}.db`);
+  const store = createStore(file);
+  const trip = store.createTrip({ request: 'Quiet weekend by the lake for two people.', preferences: { destination: 'Como' } });
+  const runId = store.startRun(trip.id);
+  store.addEvent(runId, trip.id, 1, 'stage', { stage: 'queued' });
+  store.saveVersion(trip.id, { title: 'Como', days: [] }, { total: 10 });
+  assert.equal(store.deleteTrip(trip.id), true);
+  assert.equal(store.getTrip(trip.id), null);
+  assert.equal(store.messages(trip.id).length, 0);
+  assert.equal(store.events(trip.id).length, 0);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE trip_id=?').get(trip.id).n, 0);
+  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM itinerary_versions WHERE trip_id=?').get(trip.id).n, 0);
+  store.db.close();
+  fs.unlinkSync(file);
+});
+
+test('deleteTrip returns false for unknown ids', () => {
+  const file = path.join(os.tmpdir(), `tripmind-del-miss-${Date.now()}.db`);
+  const store = createStore(file);
+  assert.equal(store.deleteTrip('missing-id'), false);
+  store.db.close();
+  fs.unlinkSync(file);
+});
