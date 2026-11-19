@@ -55,3 +55,42 @@ test('guest storage removes individual and selected trips', () => {
     assert.deepEqual(loadGuestTrips(), []);
   });
 });
+
+test('guest storage filters entries without a trip id and guest token', () => {
+  withStorage((values) => {
+    values.set('tripmind.guest.trips', JSON.stringify([
+      null,
+      {},
+      { trip: null, guestAccessToken: 'token' },
+      { trip: { id: 123 }, guestAccessToken: 'token' },
+      { trip: { id: 'missing-token' } },
+      { trip: { id: 'valid' }, guestAccessToken: 'token' },
+    ]));
+
+    assert.deepEqual(loadGuestTrips(), [
+      { trip: { id: 'valid' }, guestAccessToken: 'token' },
+    ]);
+  });
+});
+
+test('guest storage write failures return false instead of throwing', () => {
+  global.localStorage = {
+    getItem: () => '[]',
+    setItem: () => {
+      const error = new Error('Storage quota exceeded');
+      error.name = 'QuotaExceededError';
+      throw error;
+    },
+    removeItem: () => {},
+  };
+
+  try {
+    assert.equal(
+      upsertGuestTrip({ trip: { id: 'trip' }, guestAccessToken: 'token' }),
+      false,
+    );
+    assert.equal(removeGuestTrip('trip'), false);
+  } finally {
+    delete global.localStorage;
+  }
+});

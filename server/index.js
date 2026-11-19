@@ -19,6 +19,11 @@ import { attachAuth } from './auth.js';
 import { authorizeTrip, guestTokenFromReq } from './access.js';
 
 store.purgeExpiredGuestTrips();
+const guestPurgeTimer = setInterval(
+  () => store.purgeExpiredGuestTrips(),
+  60 * 60 * 1000,
+);
+guestPurgeTimer.unref();
 const recovered = store.recoverAbandonedPlans('Planning interrupted before completion. Start the plan again.');
 if (recovered) console.log(`Recovered ${recovered} abandoned planning trip(s).`);
 
@@ -201,4 +206,5 @@ if (fs.existsSync('dist')) {
 }
 
 const port = Number(process.env.PORT) || 3001;
+server.on('close', () => clearInterval(guestPurgeTimer));
 server.listen(port, () => console.log(`TripMind server listening on ${port}`));

@@ -8,10 +8,11 @@ const API='/api';
 const fmt=(n,c='USD')=>{try{return new Intl.NumberFormat('en-US',{style:'currency',currency:c||'USD',maximumFractionDigits:0}).format(n||0);}catch{return `${c||'USD'} ${Math.round(n||0)}`;}};
 const phases={queued:'Getting ready',extracting:'Reading your brief',researching:'Researching the details',planning:'Shaping your itinerary',evaluating:'Checking the plan',completed:'Your plan is ready',failed:'Planning needs attention',running:'Shaping your itinerary'};
 const normalizeEvent=(event)=>({...event,createdAt:event.createdAt||event.created_at});
+const volatileGuestTokens=new Map();
 const guestEntryFor=(tripId)=>loadGuestTrips().find((item)=>item.trip?.id===tripId);
-const guestTokenFor=(tripId)=>guestEntryFor(tripId)?.guestAccessToken||null;
+const guestTokenFor=(tripId)=>volatileGuestTokens.get(tripId)||guestEntryFor(tripId)?.guestAccessToken||null;
 const guestHeaders=(tripId)=>{const token=guestTokenFor(tripId);return token?{'x-guest-token':token}:{};};
-async function json(url,options={}){const response=await fetch(url,{credentials:'include',...options,headers:{'content-type':'application/json',...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Something went wrong');return data;}
+async function json(url,options={}){const response=await fetch(url,{credentials:'include',...options,headers:{'content-type':'application/json',...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(data.error||'Something went wrong');error.status=response.status;throw error;}return data;}
 
 function App(){
   const[trips,setTrips]=useState([]);
@@ -28,6 +29,8 @@ function App(){
   const[interest,setInterest]=useState('');
   const[busy,setBusy]=useState(false);
   const[error,setError]=useState('');
+  const[storageWarning,setStorageWarning]=useState('');
+  const[localOnly,setLocalOnly]=useState(false);
   const[change,setChange]=useState('');
   const[tab,setTab]=useState('itinerary');
   const activeIdRef=useRef(null);
@@ -71,19 +74,36 @@ function App(){
   }
 
   async function refreshTrip(tripId,{preserveBusy=false}={}){
-    const data=await json(`${API}/trips/${tripId}`,{headers:guestHeaders(tripId)});
+    const stored=!user?guestEntryFor(tripId):null;
+    let data;
+    try{
+      data=await json(`${API}/trips/${tripId}`,{headers:guestHeaders(tripId)});
+    }catch(err){
+      if(stored&&[403,404].includes(err.status)){
+        if(activeIdRef.current===tripId){
+          setActive(stored.trip);
+          setEvents((stored.events||[]).map(normalizeEvent));
+          setBusy(false);
+          setLocalOnly(true);
+          setError('');
+        }
+        return {trip:stored.trip,messages:stored.messages||[],events:stored.events||[],localOnly:true};
+      }
+      throw err;
+    }
     if(!user){
-      const stored=guestEntryFor(tripId);
       if(stored?.guestAccessToken){
-        upsertGuestTrip({
+        const saved=upsertGuestTrip({
           trip:data.trip,
           guestAccessToken:stored.guestAccessToken,
           messages:data.messages||stored.messages||[],
           events:data.events||[],
         });
+        if(!saved)setStorageWarning('Could not update the local copy of this trip. Keep this tab open until planning finishes.');
       }
     }
     if(activeIdRef.current!==tripId)return data;
+    setLocalOnly(false);
     setActive(data.trip);
     setEvents(data.events.map(normalizeEvent));
     if(['completed','failed'].includes(data.trip.status)){
@@ -157,16 +177,23 @@ function App(){
 
   async function planTrip(replan=false){
     setError('');
+    setStorageWarning('');
     setBusy(true);
     try{
       if(!replan){
         if(prompt.trim().length<8)throw new Error('Tell us a little more about the trip you have in mind.');
         const data=await json(`${API}/trips`,{method:'POST',body:JSON.stringify({request:prompt.trim(),preferences:buildPreferences()})});
         if(data.guestAccessToken){
-          upsertGuestTrip({trip:data.trip,guestAccessToken:data.guestAccessToken,messages:[],events:[]});
-          setTrips(loadGuestTrips().map((item)=>item.trip).filter(Boolean));
+          volatileGuestTokens.set(data.trip.id,data.guestAccessToken);
+          const saved=upsertGuestTrip({trip:data.trip,guestAccessToken:data.guestAccessToken,messages:[],events:[]});
+          if(saved)setTrips(loadGuestTrips().map((item)=>item.trip));
+          else{
+            setTrips((current)=>[data.trip,...current.filter((trip)=>trip.id!==data.trip.id)]);
+            setStorageWarning('Could not save a local copy of this guest trip. Keep this tab open or sign in to avoid losing access.');
+          }
         }
         setActive(data.trip);
+        setLocalOnly(false);
         setView('trip');
         setEvents([]);
         setTab('activity');
@@ -174,6 +201,7 @@ function App(){
         await json(`${API}/trips/${data.trip.id}/plan`,{method:'POST',headers:guestHeaders(data.trip.id),body:JSON.stringify({})});
       }else{
         if(!active?.id)throw new Error('Choose a trip to update.');
+        if(localOnly)throw new Error('This server copy has expired, so replanning is unavailable.');
         await joinTrip(active.id);
         await json(`${API}/trips/${active.id}/plan`,{method:'POST',headers:guestHeaders(active.id),body:JSON.stringify({message:change.trim()})});
         setChange('');
@@ -187,6 +215,7 @@ function App(){
 
   async function openTrip(trip){
     setError('');
+    setLocalOnly(false);
     setActive(trip);
     setView('trip');
     setTab(trip.status==='planning'?'activity':'itinerary');
@@ -194,13 +223,14 @@ function App(){
   }
 
   async function deleteTrip(trip){
-    if(!trip?.id||trip.status==='planning')return;
+    if(!trip?.id||(trip.status==='planning'&&!localOnly))return;
     if(!window.confirm('Delete this trip? This cannot be undone.'))return;
     setError('');
     try{
       const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE',credentials:'include',headers:guestHeaders(trip.id)});
       if(response.status===409)throw new Error('Cannot delete a trip while planning is in progress.');
-      if(!response.ok&&response.status!==204&&response.status!==404){
+      const removableGuestResponse=!user&&[401,403,404].includes(response.status);
+      if(!response.ok&&response.status!==204&&response.status!==404&&!removableGuestResponse){
         const data=await response.json().catch(()=>({}));
         throw new Error(data.error||'Could not delete this trip.');
       }
@@ -210,8 +240,10 @@ function App(){
         setEvents([]);
         setView('home');
         setBusy(false);
+        setLocalOnly(false);
       }
-      removeGuestTrip(trip.id);
+      volatileGuestTokens.delete(trip.id);
+      if(!removeGuestTrip(trip.id))setStorageWarning('This trip could not be removed from local storage. Check your browser storage settings.');
       await loadTrips(user);
     }catch(err){
       setError(err.message);
@@ -296,7 +328,7 @@ function App(){
             <button
               type="button"
               className="trip-delete"
-              disabled={trip.status==='planning'}
+              disabled={trip.status==='planning'&&!(localOnly&&active?.id===trip.id)}
               aria-label={`Delete ${trip.title||'trip'}`}
               onClick={(event)=>{
                 event.stopPropagation();
@@ -373,6 +405,7 @@ function App(){
               <div className="privacy"><span>✦</span> Your preferences stay yours.</div>
               <button className="plan-btn" disabled={busy} onClick={()=>planTrip(false)}>{busy?<><LoaderCircle className="spin" size={16}/> Getting started</>:<>Find my somewhere <ArrowRight size={16}/></>}</button>
             </div>
+            {storageWarning&&<div className="error-box">{storageWarning}</div>}
             {error&&<div className="error-box">{error}{!health?.aiConfigured&&<span> Add <code>OPENAI_API_KEY</code> and restart the server.</span>}</div>}
           </section>
           <aside className="inspiration">
@@ -384,11 +417,11 @@ function App(){
           </aside>
         </div>
       </div>
-    </>:<TripView trip={active} events={events} busy={busy} tab={tab} setTab={setTab} change={change} setChange={setChange} replan={()=>planTrip(true)} error={error} health={health} onBack={()=>{setView('home');setActive(null);setBusy(false);}} onDelete={()=>deleteTrip(active)}/>}</main>
+    </>:<TripView trip={active} events={events} busy={busy} tab={tab} setTab={setTab} change={change} setChange={setChange} replan={()=>planTrip(true)} error={error} storageWarning={storageWarning} localOnly={localOnly} user={user} health={health} onBack={()=>{setView('home');setActive(null);setBusy(false);setLocalOnly(false);}} onDelete={()=>deleteTrip(active)}/>}</main>
   </div>;
 }
 
-function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,health,onBack,onDelete}){
+function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,storageWarning,localOnly,user,health,onBack,onDelete}){
   const itinerary=trip?.itinerary;
   const latest=events.at(-1);
   const stage=latest?.payload?.stage||latest?.payload?.state?.state||trip?.status||'queued';
@@ -404,15 +437,17 @@ function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,hea
         <button
           type="button"
           className="text-btn danger"
-          disabled={trip?.status==='planning'||busy}
+          disabled={(trip?.status==='planning'&&!localOnly)||busy}
           onClick={onDelete}
         >
           Delete trip
         </button>
-        <div className="avatar small">L</div>
+        <div className="avatar small">{user?.email?.[0]?.toUpperCase()||'G'}</div>
       </div>
     </header>
     <div className="trip-content">
+      {localOnly&&<div className="error-box">The server copy of this guest trip has expired. You are viewing the local snapshot; replanning is unavailable.</div>}
+      {storageWarning&&<div className="error-box">{storageWarning}</div>}
       <div className="trip-overline"><span>YOUR JOURNEY, IN THE MAKING</span><span className="trip-id">TRIP No. {trip?.id?.slice(0,6).toUpperCase()}</span></div>
       <h1 className="trip-title">{itinerary?.title||trip?.title||'A journey taking shape'}</h1>
       <p className="trip-summary">{itinerary?.summary||trip?.request}</p>
@@ -460,7 +495,7 @@ function TripView({trip,events,busy,tab,setTab,change,setChange,replan,error,hea
             <div className="rail-heading"><span>A SMALL CHANGE?</span><Sparkles size={15}/></div>
             <p>Ask your agent to adjust the plan. It will keep what still works.</p>
             <textarea placeholder="Less driving, more time by the water…" value={change} onChange={(event)=>setChange(event.target.value)} rows="3"/>
-            <button className="replan-btn" disabled={busy||!change.trim()} onClick={replan}>{busy?<LoaderCircle className="spin" size={15}/>:<Send size={14}/>} {trip?.status==='failed'?'Try planning again':'Update this trip'}</button>
+            <button className="replan-btn" disabled={localOnly||busy||!change.trim()} onClick={replan}>{busy?<LoaderCircle className="spin" size={15}/>:<Send size={14}/>} {trip?.status==='failed'?'Try planning again':'Update this trip'}</button>
             {error&&<div className="error-box">{error}</div>}
           </div>
           <div className="source-note"><span>✳</span><p>Research is sourced where possible. Prices and travel times are planning estimates unless explicitly cited.</p></div>
