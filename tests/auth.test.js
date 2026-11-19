@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import { attachAuth, hashPassword, verifyPassword } from '../server/auth.js';
 import { createStore } from '../server/db.js';
 
 function tmpStore() {
@@ -18,6 +21,110 @@ function tmpStore() {
     },
   };
 }
+
+async function withAuthApp(store) {
+  const app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  attachAuth(app, store);
+  const server = app.listen(0);
+  const port = server.address().port;
+  return {
+    server,
+    async api(requestPath, { method = 'GET', body, cookie } = {}) {
+      const res = await fetch(`http://127.0.0.1:${port}${requestPath}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(cookie ? { cookie } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const setCookie = res.headers.getSetCookie?.() || [res.headers.get('set-cookie')].filter(Boolean);
+      const data = res.status === 204 ? null : await res.json().catch(() => ({}));
+      return { status: res.status, data, setCookie };
+    },
+  };
+}
+
+test('password helpers hash and verify passwords', async () => {
+  const hash = await hashPassword('password123');
+  assert.notEqual(hash, 'password123');
+  assert.equal(await verifyPassword('password123', hash), true);
+  assert.equal(await verifyPassword('wrong-password', hash), false);
+});
+
+test('register, me, invalid login, and logout round trip', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    const reg = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'C@Example.com', password: 'password123' },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.data.user.email, 'c@example.com');
+    assert.match(reg.setCookie[0], /^tripmind_sid=[^;]+;.*HttpOnly.*SameSite=Lax/i);
+    const cookie = reg.setCookie[0].split(';')[0];
+
+    const me = await api('/api/auth/me', { cookie });
+    assert.equal(me.data.user.email, 'c@example.com');
+    assert.equal(me.data.user.passwordHash, undefined);
+
+    const bad = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'c@example.com', password: 'wrong-password' },
+    });
+    assert.equal(bad.status, 401);
+
+    const logout = await api('/api/auth/logout', { method: 'POST', cookie });
+    assert.equal(logout.status, 200);
+    const meAfterLogout = await api('/api/auth/me', { cookie });
+    assert.equal(meAfterLogout.data.user, null);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('duplicate email returns 409', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'd@example.com', password: 'password123' },
+    });
+    const again = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'D@example.com', password: 'password123' },
+    });
+    assert.equal(again.status, 409);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('register rejects invalid email and short password', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withAuthApp(store);
+  try {
+    const invalidEmail = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'not-an-email', password: 'password123' },
+    });
+    assert.equal(invalidEmail.status, 400);
+    const shortPassword = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'valid@example.com', password: 'short' },
+    });
+    assert.equal(shortPassword.status, 400);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
 
 test('createUser and findUserById return public fields while email lookup includes password hash', () => {
   const { store, cleanup } = tmpStore();

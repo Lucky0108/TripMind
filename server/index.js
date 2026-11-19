@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import { createServer } from 'node:http';
 import { Server as SocketServer } from 'socket.io';
 import rateLimit from 'express-rate-limit';
@@ -14,14 +15,16 @@ import { runAgent } from './agent/orchestrator.js';
 import { evaluatePlan } from './tools/itineraryTools.js';
 import { resolveTripBudget } from './tools/budgetTools.js';
 import { registerTripDeleteRoute } from './tripHttp.js';
+import { attachAuth } from './auth.js';
 
+store.purgeExpiredGuestTrips();
 const recovered = store.recoverAbandonedPlans('Planning interrupted before completion. Start the plan again.');
 if (recovered) console.log(`Recovered ${recovered} abandoned planning trip(s).`);
 
 const app = express();
 const server = createServer(app);
 const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
-const io = new SocketServer(server, { cors: { origin: clientOrigin } });
+const io = new SocketServer(server, { cors: { origin: clientOrigin, credentials: true } });
 
 io.on('connection', (socket) => {
   socket.on('join-trip', (id, ack) => {
@@ -34,9 +37,11 @@ io.on('connection', (socket) => {
   });
 });
 
-app.use(cors({ origin: clientOrigin }));
+app.use(cors({ origin: clientOrigin, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
 app.use('/api', rateLimit({ windowMs: 60000, limit: 30, standardHeaders: true, legacyHeaders: false }));
+attachAuth(app, store);
 
 app.get('/api/health', (_, res) => res.json({
   ok: true,
