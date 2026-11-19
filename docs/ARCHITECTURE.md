@@ -14,7 +14,7 @@ SQLite tables: `trips` (request, normalized preferences, latest itinerary, budge
 
 ## Tool schemas
 
-All tool arguments are Zod validated at the registry boundary. Search tools accept location, query, interests and bounded result counts. Cost tools accept explicit distance/mode/traveler inputs and label assumptions. Itinerary tools require typed day/activity structures and references. Evaluation takes constraints and the itinerary; revision takes existing itinerary and concrete feedback. Unknown fields are stripped and invalid calls are recorded as errors.
+All tool arguments are Zod validated at the registry boundary. Search tools accept location, query, interests and bounded result counts. Cost tools accept explicit distance/mode/traveler inputs and label assumptions. Itinerary tools require typed day/activity structures and references. Evaluation deterministically checks objective constraints (budget, duration, pace) and returns interests as guidance for the model; revision takes existing itinerary and concrete feedback. Unknown fields are stripped and invalid calls are recorded as errors.
 
 ## Milestones
 

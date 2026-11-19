@@ -20,9 +20,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the system overview, schema
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Server-only OpenAI credential |
+| `OPENAI_API_KEY` | Server-only OpenAI-compatible credential |
 | `OPENAI_MODEL` | Chat completions model, defaults to `gpt-4o-mini` |
+| `OPENAI_BASE_URL` | Optional OpenAI-compatible API base URL (for example OpenRouter) |
+| `OPENAI_MAX_TOKENS` | Max completion tokens per model call (default 2500) |
 | `TAVILY_API_KEY` | Optional server-only search provider key |
+| `AGENT_TIMEOUT_MS` | Hard timeout for a planning run in milliseconds (default 180000) |
 | `DATABASE_PATH` | SQLite file path |
 | `AGENT_MAX_ITERATIONS` | Maximum model rounds (default 10) |
 | `AGENT_MAX_TOOL_CALLS` | Maximum validated tool executions (default 18) |

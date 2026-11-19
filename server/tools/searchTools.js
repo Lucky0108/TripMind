@@ -1,7 +1,7 @@
 import { z } from 'zod';
 const text=(x)=>String(x||'').trim();
 export async function webSearch(query,{maxResults=5}={}) {
- if(!process.env.TAVILY_API_KEY) return {available:false,provider:'tavily',notice:'Live web search is not configured. Add TAVILY_API_KEY.',results:[]};
+ if(!process.env.TAVILY_API_KEY) return {available:false,provider:'tavily',retryRecommended:false,notice:'Live web search is not configured. Add TAVILY_API_KEY. Do not call search tools again for this need; continue with explicit uncertainty instead of inventing citations.',results:[]};
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),12000);
  try { const r=await fetch('https://api.tavily.com/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({api_key:process.env.TAVILY_API_KEY,query,search_depth:'basic',max_results:maxResults,include_answer:false}),signal:controller.signal}); if(!r.ok) throw new Error(`Search provider returned HTTP ${r.status}`); const data=await r.json(); return {available:true,provider:'tavily',results:(data.results||[]).slice(0,maxResults).map(x=>({title:x.title,url:x.url,snippet:x.content}))}; }
  finally{clearTimeout(timer);}
