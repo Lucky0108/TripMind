@@ -10,13 +10,16 @@ import { registerTripDeleteRoute } from '../server/tripHttp.js';
 test('DELETE /api/trips/:id returns 204 and removes the trip', async () => {
   const file = path.join(os.tmpdir(), `tripmind-http-del-${Date.now()}.db`);
   const store = createStore(file);
-  const { trip } = store.createTrip({ request: 'Two quiet nights in Kyoto for cherry season.', preferences: {} });
+  const { trip, guestAccessToken } = store.createTrip({ request: 'Two quiet nights in Kyoto for cherry season.', preferences: {} });
   const app = express();
   registerTripDeleteRoute(app, store);
   const server = app.listen(0);
   try {
     const { port } = server.address();
-    const res = await fetch(`http://127.0.0.1:${port}/api/trips/${trip.id}`, { method: 'DELETE' });
+    const res = await fetch(`http://127.0.0.1:${port}/api/trips/${trip.id}`, {
+      method: 'DELETE',
+      headers: { 'x-guest-token': guestAccessToken },
+    });
     assert.equal(res.status, 204);
     assert.equal(store.getTrip(trip.id), null);
   } finally {
@@ -29,14 +32,17 @@ test('DELETE /api/trips/:id returns 204 and removes the trip', async () => {
 test('DELETE /api/trips/:id returns 409 while planning', async () => {
   const file = path.join(os.tmpdir(), `tripmind-http-plan-${Date.now()}.db`);
   const store = createStore(file);
-  const { trip } = store.createTrip({ request: 'Coastal drive along the Algarve for a week.', preferences: {} });
+  const { trip, guestAccessToken } = store.createTrip({ request: 'Coastal drive along the Algarve for a week.', preferences: {} });
   store.updateTrip(trip.id, { ...trip, status: 'planning' });
   const app = express();
   registerTripDeleteRoute(app, store);
   const server = app.listen(0);
   try {
     const { port } = server.address();
-    const res = await fetch(`http://127.0.0.1:${port}/api/trips/${trip.id}`, { method: 'DELETE' });
+    const res = await fetch(`http://127.0.0.1:${port}/api/trips/${trip.id}`, {
+      method: 'DELETE',
+      headers: { 'x-guest-token': guestAccessToken },
+    });
     assert.equal(res.status, 409);
     const body = await res.json();
     assert.equal(body.error, 'Cannot delete a trip while planning is in progress.');

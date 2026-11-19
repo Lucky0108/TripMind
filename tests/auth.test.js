@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
 import Database from 'better-sqlite3';
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import { Server as SocketServer } from 'socket.io';
+import { io as socketClient } from 'socket.io-client';
 import { attachAuth, hashPassword, verifyPassword } from '../server/auth.js';
 import { createStore } from '../server/db.js';
+import { registerTripAccessRoutes, registerTripSocketHandlers } from '../server/tripHttp.js';
 
 function tmpStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tripmind-auth-'));
@@ -37,6 +41,41 @@ async function withAuthApp(store) {
         headers: {
           'content-type': 'application/json',
           ...(cookie ? { cookie } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const setCookie = res.headers.getSetCookie?.() || [res.headers.get('set-cookie')].filter(Boolean);
+      const data = res.status === 204 ? null : await res.json().catch(() => ({}));
+      return { status: res.status, data, setCookie };
+    },
+  };
+}
+
+async function withFullApp(store) {
+  const app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  attachAuth(app, store);
+  app.post('/api/trips', (req, res) => {
+    const created = store.createTrip({
+      request: req.body.request,
+      preferences: req.body.preferences || {},
+      userId: req.user?.id || null,
+    });
+    res.status(201).json(created);
+  });
+  registerTripAccessRoutes(app, store);
+  const server = app.listen(0);
+  const port = server.address().port;
+  return {
+    server,
+    async api(requestPath, { method = 'GET', body, cookie, guestToken } = {}) {
+      const res = await fetch(`http://127.0.0.1:${port}${requestPath}`, {
+        method,
+        headers: {
+          'content-type': 'application/json',
+          ...(cookie ? { cookie } : {}),
+          ...(guestToken ? { 'x-guest-token': guestToken } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
       });
@@ -473,6 +512,139 @@ test('hashGuestToken is stable sha256 hex', () => {
       '3c469e9d6c5875d37a43f353d4f88e61fcf812c66eee3457465a40b0da4153e0',
     );
   } finally {
+    cleanup();
+  }
+});
+
+test('user A cannot get or delete user B trip', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withFullApp(store);
+  try {
+    const register = async (email) => {
+      const response = await api('/api/auth/register', {
+        method: 'POST',
+        body: { email, password: 'password123' },
+      });
+      return response.setCookie[0].split(';')[0];
+    };
+    const cookieA = await register('owner-a@example.com');
+    const cookieB = await register('owner-b@example.com');
+    const created = await api('/api/trips', {
+      method: 'POST',
+      cookie: cookieA,
+      body: { request: 'A private account-owned trip to Kyoto.', preferences: {} },
+    });
+
+    assert.equal((await api(`/api/trips/${created.data.trip.id}`, { cookie: cookieB })).status, 403);
+    assert.equal((await api(`/api/trips/${created.data.trip.id}`, {
+      method: 'DELETE',
+      cookie: cookieB,
+    })).status, 403);
+    assert.ok(store.getTrip(created.data.trip.id));
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('guest token is required and claiming transfers trip ownership', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withFullApp(store);
+  try {
+    const created = await api('/api/trips', {
+      method: 'POST',
+      body: { request: 'A guest trip to Porto ready to claim.', preferences: {} },
+    });
+    const { trip, guestAccessToken } = created.data;
+
+    assert.equal((await api(`/api/trips/${trip.id}`)).status, 401);
+    assert.equal((await api(`/api/trips/${trip.id}`, { guestToken: 'wrong' })).status, 403);
+    assert.equal((await api(`/api/trips/${trip.id}`, { guestToken: guestAccessToken })).status, 200);
+
+    const registered = await api('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'claim-route@example.com', password: 'password123' },
+    });
+    const cookie = registered.setCookie[0].split(';')[0];
+    const claimed = await api('/api/trips/claim', {
+      method: 'POST',
+      cookie,
+      body: { trips: [{ id: trip.id, guestAccessToken }] },
+    });
+    assert.equal(claimed.status, 200);
+    assert.deepEqual(claimed.data, { claimed: [trip.id], skipped: [] });
+
+    const listed = await api('/api/trips', { cookie });
+    assert.deepEqual(listed.data.trips.map((item) => item.id), [trip.id]);
+    assert.equal(store.getTrip(trip.id).guestExpiresAt, null);
+    assert.equal(
+      store.db.prepare('SELECT guest_token_hash FROM trips WHERE id=?').get(trip.id).guest_token_hash,
+      null,
+    );
+
+    const secondClaim = await api('/api/trips/claim', {
+      method: 'POST',
+      cookie,
+      body: { trips: [{ id: trip.id, guestAccessToken }] },
+    });
+    assert.deepEqual(secondClaim.data, { claimed: [], skipped: [{ id: trip.id }] });
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('anonymous trip list is empty and claim requires login', async () => {
+  const { store, cleanup } = tmpStore();
+  const { server, api } = await withFullApp(store);
+  try {
+    store.createTrip({ request: 'A guest trip hidden from the server-side list.', preferences: {} });
+    assert.deepEqual((await api('/api/trips')).data, { trips: [] });
+    assert.equal((await api('/api/trips/claim', {
+      method: 'POST',
+      body: { trips: [] },
+    })).status, 401);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test('socket join requires the owner session or guest token', async () => {
+  const { store, cleanup } = tmpStore();
+  const httpServer = createServer();
+  const io = new SocketServer(httpServer);
+  registerTripSocketHandlers(io, store);
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const owner = store.createUser({ email: 'socket-owner@example.com', passwordHash: 'h' });
+  const stranger = store.createUser({ email: 'socket-stranger@example.com', passwordHash: 'h' });
+  const owned = store.createTrip({
+    request: 'A private owned socket trip with live planning events.',
+    preferences: {},
+    userId: owner.id,
+  }).trip;
+  const guest = store.createTrip({
+    request: 'A guest socket trip protected by its access token.',
+    preferences: {},
+  });
+  const strangerSession = store.createSession(stranger.id);
+  const port = httpServer.address().port;
+  const strangerSocket = socketClient(`http://127.0.0.1:${port}`, {
+    extraHeaders: { cookie: `tripmind_sid=${strangerSession.id}` },
+  });
+  const guestSocket = socketClient(`http://127.0.0.1:${port}`);
+  const join = (socket, payload) => new Promise((resolve) => socket.emit('join-trip', payload, resolve));
+  try {
+    assert.deepEqual(await join(strangerSocket, owned.id), { ok: false, error: '403' });
+    assert.deepEqual(await join(guestSocket, guest.trip.id), { ok: false, error: '401' });
+    assert.deepEqual(await join(guestSocket, {
+      tripId: guest.trip.id,
+      guestAccessToken: guest.guestAccessToken,
+    }), { ok: true, tripId: guest.trip.id });
+  } finally {
+    strangerSocket.close();
+    guestSocket.close();
+    await new Promise((resolve) => io.close(resolve));
     cleanup();
   }
 });

@@ -7,6 +7,12 @@ const API='/api';
 const fmt=(n,c='USD')=>{try{return new Intl.NumberFormat('en-US',{style:'currency',currency:c||'USD',maximumFractionDigits:0}).format(n||0);}catch{return `${c||'USD'} ${Math.round(n||0)}`;}};
 const phases={queued:'Getting ready',extracting:'Reading your brief',researching:'Researching the details',planning:'Shaping your itinerary',evaluating:'Checking the plan',completed:'Your plan is ready',failed:'Planning needs attention',running:'Shaping your itinerary'};
 const normalizeEvent=(event)=>({...event,createdAt:event.createdAt||event.created_at});
+const GUEST_TOKENS_KEY='tripmind_guest_tokens';
+const guestTokens=()=>{try{return JSON.parse(localStorage.getItem(GUEST_TOKENS_KEY)||'{}');}catch{return{};}};
+const guestTokenFor=(tripId)=>guestTokens()[tripId]||null;
+const rememberGuestToken=(tripId,token)=>{if(!token)return;localStorage.setItem(GUEST_TOKENS_KEY,JSON.stringify({...guestTokens(),[tripId]:token}));};
+const forgetGuestToken=(tripId)=>{const tokens=guestTokens();delete tokens[tripId];localStorage.setItem(GUEST_TOKENS_KEY,JSON.stringify(tokens));};
+const guestHeaders=(tripId)=>{const token=guestTokenFor(tripId);return token?{'x-guest-token':token}:{};};
 async function json(url,options={}){const response=await fetch(url,{...options,headers:{'content-type':'application/json',...(options.headers||{})}});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'Something went wrong');return data;}
 
 function App(){
@@ -34,13 +40,14 @@ function App(){
     return new Promise((resolve)=>{
       let settled=false;
       const finish=()=>{if(settled)return;settled=true;resolve();};
-      socket.timeout(2000).emit('join-trip',tripId,()=>finish());
+      const guestAccessToken=guestTokenFor(tripId);
+      socket.timeout(2000).emit('join-trip',guestAccessToken?{tripId,guestAccessToken}:tripId,()=>finish());
       setTimeout(finish,50);
     });
   }
 
   async function refreshTrip(tripId,{preserveBusy=false}={}){
-    const data=await json(`${API}/trips/${tripId}`);
+    const data=await json(`${API}/trips/${tripId}`,{headers:guestHeaders(tripId)});
     if(activeIdRef.current!==tripId)return data;
     setActive(data.trip);
     setEvents(data.events.map(normalizeEvent));
@@ -120,16 +127,17 @@ function App(){
       if(!replan){
         if(prompt.trim().length<8)throw new Error('Tell us a little more about the trip you have in mind.');
         const data=await json(`${API}/trips`,{method:'POST',body:JSON.stringify({request:prompt.trim(),preferences:buildPreferences()})});
+        rememberGuestToken(data.trip.id,data.guestAccessToken);
         setActive(data.trip);
         setView('trip');
         setEvents([]);
         setTab('activity');
         await joinTrip(data.trip.id);
-        await json(`${API}/trips/${data.trip.id}/plan`,{method:'POST',body:JSON.stringify({})});
+        await json(`${API}/trips/${data.trip.id}/plan`,{method:'POST',headers:guestHeaders(data.trip.id),body:JSON.stringify({})});
       }else{
         if(!active?.id)throw new Error('Choose a trip to update.');
         await joinTrip(active.id);
-        await json(`${API}/trips/${active.id}/plan`,{method:'POST',body:JSON.stringify({message:change.trim()})});
+        await json(`${API}/trips/${active.id}/plan`,{method:'POST',headers:guestHeaders(active.id),body:JSON.stringify({message:change.trim()})});
         setChange('');
         setTab('activity');
       }
@@ -152,7 +160,7 @@ function App(){
     if(!window.confirm('Delete this trip? This cannot be undone.'))return;
     setError('');
     try{
-      const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE'});
+      const response=await fetch(`${API}/trips/${trip.id}`,{method:'DELETE',headers:guestHeaders(trip.id)});
       if(response.status===409)throw new Error('Cannot delete a trip while planning is in progress.');
       if(!response.ok&&response.status!==204){
         const data=await response.json().catch(()=>({}));
@@ -165,6 +173,7 @@ function App(){
         setView('home');
         setBusy(false);
       }
+      forgetGuestToken(trip.id);
       await loadTrips();
     }catch(err){
       setError(err.message);

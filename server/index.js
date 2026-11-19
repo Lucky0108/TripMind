@@ -14,8 +14,9 @@ import { createModelClient } from './agent/modelClient.js';
 import { runAgent } from './agent/orchestrator.js';
 import { evaluatePlan } from './tools/itineraryTools.js';
 import { resolveTripBudget } from './tools/budgetTools.js';
-import { registerTripDeleteRoute } from './tripHttp.js';
+import { registerTripAccessRoutes, registerTripSocketHandlers } from './tripHttp.js';
 import { attachAuth } from './auth.js';
+import { authorizeTrip, guestTokenFromReq } from './access.js';
 
 store.purgeExpiredGuestTrips();
 const recovered = store.recoverAbandonedPlans('Planning interrupted before completion. Start the plan again.');
@@ -26,16 +27,7 @@ const server = createServer(app);
 const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const io = new SocketServer(server, { cors: { origin: clientOrigin, credentials: true } });
 
-io.on('connection', (socket) => {
-  socket.on('join-trip', (id, ack) => {
-    if (id) socket.join(`trip:${id}`);
-    if (typeof ack === 'function') ack({ ok: true, tripId: id });
-  });
-  socket.on('leave-trip', (id, ack) => {
-    if (id) socket.leave(`trip:${id}`);
-    if (typeof ack === 'function') ack({ ok: true, tripId: id });
-  });
-});
+registerTripSocketHandlers(io, store);
 
 app.use(cors({ origin: clientOrigin, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
@@ -49,15 +41,7 @@ app.get('/api/health', (_, res) => res.json({
   searchConfigured: Boolean(process.env.TAVILY_API_KEY),
 }));
 
-app.get('/api/trips', (_, res) => res.json({ trips: store.listTrips() }));
-
-app.get('/api/trips/:id', (req, res) => {
-  const trip = store.getTrip(req.params.id);
-  if (!trip) return res.status(404).json({ error: 'Trip not found' });
-  res.json({ trip, messages: store.messages(trip.id), events: store.events(trip.id) });
-});
-
-registerTripDeleteRoute(app, store);
+registerTripAccessRoutes(app, store);
 
 const tripSchema = z.object({
   request: z.string().min(8).max(5000),
@@ -83,7 +67,7 @@ app.post('/api/trips', async (req, res) => {
     preferences: normalizePreferences(req.body?.preferences || {}),
   });
   if (!parsed.success) return res.status(400).json({ error: 'Invalid trip request', details: parsed.error.issues });
-  const created = store.createTrip({ ...parsed.data, userId: null });
+  const created = store.createTrip({ ...parsed.data, userId: req.user?.id || null });
   res.status(201).json({
     trip: created.trip,
     ...(created.guestAccessToken ? { guestAccessToken: created.guestAccessToken } : {}),
@@ -103,6 +87,12 @@ function withTimeout(promise, ms, message) {
 app.post('/api/trips/:id/plan', async (req, res) => {
   const trip = store.getTrip(req.params.id);
   if (!trip) return res.status(404).json({ error: 'Trip not found' });
+  const decision = authorizeTrip(store, trip, {
+    user: req.user,
+    guestToken: guestTokenFromReq(req),
+  });
+  if (decision === '401') return res.status(401).json({ error: 'Authentication required' });
+  if (decision === '403') return res.status(403).json({ error: 'Not allowed to access this trip' });
   if (!process.env.OPENAI_API_KEY) {
     return res.status(503).json({ error: 'AI planning is unavailable until OPENAI_API_KEY is configured on the server.' });
   }
@@ -203,12 +193,6 @@ app.post('/api/trips/:id/plan', async (req, res) => {
       active = false;
     }
   })();
-});
-
-app.get('/api/trips/:id/events', (req, res) => {
-  const trip = store.getTrip(req.params.id);
-  if (!trip) return res.status(404).json({ error: 'Trip not found' });
-  res.json({ events: store.events(trip.id) });
 });
 
 if (fs.existsSync('dist')) {
