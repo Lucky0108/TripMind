@@ -28,6 +28,8 @@ const recovered = store.recoverAbandonedPlans('Planning interrupted before compl
 if (recovered) console.log(`Recovered ${recovered} abandoned planning trip(s).`);
 
 const app = express();
+// Behind a hosting proxy (Railway, Render), use the real client IP for rate limits.
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
 const server = createServer(app);
 const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const io = new SocketServer(server, { cors: { origin: clientOrigin, credentials: true } });
